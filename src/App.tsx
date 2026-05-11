@@ -1,5 +1,5 @@
-import React, { useState, useRef } from 'react';
-import { Search, Instagram, Copy, Loader2, Filter, ExternalLink, Activity, Terminal, ShieldAlert, Database, Upload, CheckCircle2, Play, Pause, Square } from 'lucide-react';
+import React, { useState } from 'react';
+import { Search, Instagram, Copy, Loader2, Filter, ExternalLink, Activity, Terminal, ShieldAlert, Database } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 function composeQuery(name: string, media: string, location: string, extra: string) {
@@ -17,25 +17,6 @@ export default function App() {
   const [results, setResults] = useState<{ items: { handle: string; link: string; followers: string | null }[]; links: string[] } | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [queue, setQueue] = useState<{ name: string; done: boolean }[]>([]);
-  const csvInputRef = useRef<HTMLInputElement>(null);
-  const [batchRunning, setBatchRunning] = useState(false);
-  const [batchPaused, setBatchPaused] = useState(false);
-  const [delayMin, setDelayMin] = useState(4);
-  const [delayMax, setDelayMax] = useState(8);
-  const delayMinRef = useRef(4);
-  const delayMaxRef = useRef(8);
-  delayMinRef.current = delayMin;
-  delayMaxRef.current = delayMax;
-  const batchAbortRef = useRef(false);
-  const batchPausedRef = useRef(false);
-  const mediaQueryRef = useRef(mediaQuery);
-  const locationQueryRef = useRef(locationQuery);
-  const extraQueryRef = useRef(extraQuery);
-  mediaQueryRef.current = mediaQuery;
-  locationQueryRef.current = locationQuery;
-  extraQueryRef.current = extraQuery;
   const [logs, setLogs] = useState<{ time: string; msg: string; type: 'info' | 'raw' | 'proc' | 'extract' | 'error' }[]>([]);
 
   const query = composeQuery(nameQuery, mediaQuery, locationQuery, extraQuery);
@@ -45,170 +26,50 @@ export default function App() {
     setLogs(prev => [...prev.slice(-4), { time, msg, type }]);
   };
 
-  const executeSearch = async (queryStr: string, nameForQueue: string) => {
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!query.trim()) return;
+
     setLoading(true);
     setError(null);
     setResults(null);
-    addLog(`Initiating search for: "${queryStr}"`, 'info');
+    addLog(`Initiating search for: "${query}"`, 'info');
+
     try {
       addLog('Fetching result set from duckduckgo.com...', 'info');
       const response = await fetch('/api/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: queryStr }),
+        body: JSON.stringify({ query }),
       });
+
       if (!response.ok) throw new Error('Search failed. Please try again.');
+
       const data = await response.json();
+      
       addLog(`RAW: Found ${data.links.length} candidate links containing "instagram.com"`, 'raw');
       addLog('PROC: Stripping Google redirect wrappers... OK', 'proc');
       addLog(`EXTRACT: Filtered internal paths. ${data.items.length} unique handles identified.`, 'extract');
+      
       setResults(data);
-      setQueue(prev => prev.map(item => item.name === nameForQueue ? { ...item, done: true } : item));
-      return data;
     } catch (err: any) {
       setError(err.message);
       addLog(`ERROR: ${err.message}`, 'error');
-      return null;
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!query.trim()) return;
-    await executeSearch(query, nameQuery);
-  };
-
-  const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-
-  const runBatch = async () => {
-    batchAbortRef.current = false;
-    batchPausedRef.current = false;
-    setBatchRunning(true);
-    setBatchPaused(false);
-    const snapshot = queue.filter(i => !i.done);
-    for (let i = 0; i < snapshot.length; i++) {
-      if (batchAbortRef.current) break;
-      while (batchPausedRef.current && !batchAbortRef.current) { await sleep(300); }
-      if (batchAbortRef.current) break;
-      const item = snapshot[i];
-      setNameQuery(item.name);
-      const q = composeQuery(item.name, mediaQueryRef.current, locationQueryRef.current, extraQueryRef.current);
-      addLog(`Batch [${i + 1}/${snapshot.length}]: "${item.name}"`, 'info');
-      await executeSearch(q, item.name);
-      if (i < snapshot.length - 1 && !batchAbortRef.current) {
-        const jitterMs = (delayMinRef.current + Math.random() * Math.max(0, delayMaxRef.current - delayMinRef.current)) * 1000;
-        addLog(`Waiting ${(jitterMs / 1000).toFixed(1)}s...`, 'info');
-        const end = Date.now() + jitterMs;
-        while (Date.now() < end && !batchAbortRef.current) {
-          while (batchPausedRef.current && !batchAbortRef.current) { await sleep(300); }
-          await sleep(100);
-        }
-      }
-    }
-    if (!batchAbortRef.current) addLog('Batch complete.', 'info');
-    setBatchRunning(false);
-    setBatchPaused(false);
-  };
-
-  const pauseBatch = () => { batchPausedRef.current = true; setBatchPaused(true); addLog('Batch paused.', 'info'); };
-  const resumeBatch = () => { batchPausedRef.current = false; setBatchPaused(false); addLog('Batch resumed.', 'info'); };
-  const killBatch = () => { batchAbortRef.current = true; batchPausedRef.current = false; setBatchRunning(false); setBatchPaused(false); addLog('Batch stopped by user.', 'error'); };
-
-  const loadCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const text = ev.target?.result as string;
-      const lines = text.split(/\r?\n/).filter(Boolean);
-      if (!lines.length) return;
-      const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-      const nameIdx = headers.indexOf('name');
-      if (nameIdx === -1) { addLog('CSV has no "name" column', 'error'); return; }
-      const names = lines.slice(1)
-        .map(l => l.split(',')[nameIdx]?.trim())
-        .filter(Boolean) as string[];
-      setQueue(names.map(name => ({ name, done: false })));
-      addLog(`CSV loaded: ${names.length} names queued`, 'info');
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
-  const clearDb = async () => {
-    try {
-      const res = await fetch('/api/handles', { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to clear database');
-      addLog('Database cleared.', 'info');
-    } catch (err: any) {
-      addLog(`ERROR: ${err.message}`, 'error');
-    } finally {
-      setConfirmClear(false);
-    }
-  };
-
-  const exportFromDb = async () => {
-    try {
-      const response = await fetch('/api/handles');
-      if (!response.ok) throw new Error('Failed to fetch stored handles');
-      const rows: { handle: string; link: string; followers: string | null; search_count: number; first_seen: number; last_seen: number }[] = await response.json();
-      if (!rows.length) return;
-
-      const header = 'handle,link,followers,search_count,first_seen,last_seen';
-      const csvRows = rows.map(r =>
-        [
-          r.handle,
-          r.link,
-          r.followers ?? '',
-          r.search_count,
-          new Date(r.first_seen).toISOString(),
-          new Date(r.last_seen).toISOString(),
-        ].join(',')
-      );
-      const csv = [header, ...csvRows].join('\n');
-
-      const blob = new Blob([csv], { type: 'text/csv' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `instahunt_export_${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err: any) {
-      addLog(`ERROR: ${err.message}`, 'error');
-    }
+  const copyToClipboard = () => {
+    if (!results?.items.length) return;
+    const text = results.items.map(i => i.handle).join('\n');
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   return (
     <div className="flex flex-col h-screen bg-slate-900 text-slate-100 font-sans overflow-hidden">
-      {/* Confirm Clear Dialog */}
-      {confirmClear && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-slate-800 border border-red-700/50 rounded-lg shadow-xl p-6 max-w-sm w-full mx-4">
-            <h2 className="text-red-400 font-bold text-lg mb-2">Clear Database?</h2>
-            <p className="text-slate-300 text-sm mb-6">This will permanently delete all stored handles from the database. This action cannot be undone.</p>
-            <div className="flex gap-3 justify-end">
-              <button
-                onClick={() => setConfirmClear(false)}
-                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-semibold rounded border border-slate-600 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={clearDb}
-                className="px-4 py-2 bg-red-700 hover:bg-red-600 text-white text-sm font-semibold rounded border border-red-600 transition-colors"
-              >
-                Yes, Clear All
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {/* Top Navigation Bar */}
       <header className="h-16 border-b border-slate-700 bg-slate-800 flex items-center justify-between px-6 shrink-0 z-20">
         <div className="flex items-center gap-3">
@@ -226,35 +87,21 @@ export default function App() {
               {loading ? 'Scraper Active' : 'Engine Ready'}
             </span>
           </div>
-          <button
-            onClick={() => setConfirmClear(true)}
-            className="px-4 py-2 bg-red-900/60 hover:bg-red-800/80 text-red-300 text-sm font-semibold rounded border border-red-700/50 transition-colors"
-          >
-            Clear DB
-          </button>
           <button 
-            onClick={exportFromDb}
-            className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-semibold rounded border border-slate-600 transition-colors"
+            onClick={copyToClipboard}
+            disabled={!results?.items.length}
+            className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-semibold rounded border border-slate-600 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
           >
-            {copied ? 'Exported!' : 'Export List'}
+            {copied ? 'Copied!' : 'Export List'}
           </button>
         </div>
       </header>
 
       <div className="flex flex-1 overflow-hidden">
         {/* Sidebar Configuration */}
-        <aside className="w-80 border-r border-slate-700 bg-slate-800/50 p-6 flex flex-col gap-6 shrink-0 overflow-y-auto custom-scrollbar">
+        <aside className="w-80 border-r border-slate-700 bg-slate-800/50 p-6 flex flex-col gap-6 shrink-0">
           <div>
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-4">Search Configuration</label>
-            <input ref={csvInputRef} type="file" accept=".csv" onChange={loadCsv} className="hidden" />
-            <button
-              type="button"
-              onClick={() => csvInputRef.current?.click()}
-              className="w-full mb-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 text-sm font-semibold rounded border border-slate-600 transition-colors flex items-center justify-center gap-2"
-            >
-              <Upload size={14} />
-              Load CSV
-            </button>
             <form onSubmit={handleSearch} className="space-y-4">
               <div>
                 <label className="text-[11px] text-slate-400 block mb-2 uppercase font-medium">Name</label>
@@ -309,93 +156,22 @@ export default function App() {
             </form>
           </div>
 
-          {queue.length > 0 && (
-            <div>
-              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-3">
-                CSV Queue ({queue.filter(i => !i.done).length} / {queue.length} remaining)
-              </label>
-              <div className="space-y-1 max-h-52 overflow-y-auto custom-scrollbar pr-1">
-                {queue.map((item, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setNameQuery(item.name)}
-                    className={`w-full text-left px-3 py-2 rounded text-xs font-mono transition-colors border flex items-center gap-2 ${
-                      item.done
-                        ? 'bg-slate-900/30 border-slate-800 text-slate-600'
-                        : nameQuery === item.name
-                        ? 'bg-orange-600/20 border-orange-500/50 text-orange-300'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-600'
-                    }`}
-                  >
-                    {item.done
-                      ? <CheckCircle2 size={12} className="shrink-0 text-emerald-600" />
-                      : <span className="text-slate-600 text-[10px] shrink-0">{String(idx + 1).padStart(2, '0')}</span>
-                    }
-                    <span className={item.done ? 'line-through' : ''}>{item.name}</span>
-                  </button>
-                ))}
+          <div className="space-y-4 mt-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-300">Deep Link Extraction</span>
+              <div className="w-8 h-4 bg-orange-600 rounded-full flex items-center px-1">
+                <div className="w-2.5 h-2.5 bg-white rounded-full ml-auto"></div>
               </div>
             </div>
-          )}
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-300">Auth Snippet Parsing</span>
+              <div className="w-8 h-4 bg-orange-600 rounded-full flex items-center px-1">
+                <div className="w-2.5 h-2.5 bg-white rounded-full ml-auto"></div>
+              </div>
+            </div>
+          </div>
 
-          <div className="mt-auto space-y-3">
-            <div className="space-y-2">
-              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block">
-                Delay between searches
-              </label>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-slate-500 w-6">min</span>
-                <input
-                  type="range" min={1} max={30} step={1}
-                  value={delayMin}
-                  onChange={e => { const v = Number(e.target.value); setDelayMin(v); if (v > delayMax) setDelayMax(v); }}
-                  disabled={batchRunning}
-                  className="flex-1 accent-orange-500"
-                />
-                <span className="text-xs font-mono text-orange-400 w-6 text-right">{delayMin}s</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-slate-500 w-6">max</span>
-                <input
-                  type="range" min={1} max={30} step={1}
-                  value={delayMax}
-                  onChange={e => { const v = Number(e.target.value); setDelayMax(v); if (v < delayMin) setDelayMin(v); }}
-                  disabled={batchRunning}
-                  className="flex-1 accent-orange-500"
-                />
-                <span className="text-xs font-mono text-orange-400 w-6 text-right">{delayMax}s</span>
-              </div>
-              <div className="flex gap-2 mt-1">
-                {!batchRunning ? (
-                  <button
-                    type="button"
-                    onClick={runBatch}
-                    disabled={queue.filter(i => !i.done).length === 0}
-                    className="flex-1 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded border border-orange-500 transition-colors disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-1"
-                  >
-                    <Play size={12} /> Run All
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={batchPaused ? resumeBatch : pauseBatch}
-                      className="flex-1 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-bold rounded border border-slate-600 transition-colors flex items-center justify-center gap-1"
-                    >
-                      {batchPaused ? <><Play size={12} /> Resume</> : <><Pause size={12} /> Pause</>}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={killBatch}
-                      className="px-3 py-2 bg-red-900/60 hover:bg-red-800/80 text-red-300 text-xs font-bold rounded border border-red-700/50 transition-colors flex items-center gap-1"
-                    >
-                      <Square size={12} /> Stop
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
+          <div className="mt-auto">
             <div className="p-4 bg-slate-900 border border-slate-700 rounded-lg">
               <p className="text-[10px] text-slate-500 mb-2 font-bold uppercase tracking-widest">Engine Status</p>
               <div className="flex items-center justify-between mb-1">

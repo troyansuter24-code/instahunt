@@ -2,7 +2,6 @@ import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import * as cheerio from "cheerio";
-import { saveHandles, getAllStoredHandles, clearAllHandles } from "./db.js";
 
 async function startServer() {
   const app = express();
@@ -66,20 +65,13 @@ async function startServer() {
           ) {
             seenHandles.add(handle.toLowerCase());
 
-            //const followerMatch = snippet.match(/([\d.]+[KMB]?) Followers/i);
-            //const followers = followerMatch ? followerMatch[1] : null;
-
-            const followerMatch = snippet.match(/([\d.,]+[KMB]?) Followers/i);
-            const followers = followerMatch ? followerMatch[1].replace(/,/g, "") : null;
+            const followerMatch = snippet.match(/([\d.]+[KMB]?) Followers/i);
+            const followers = followerMatch ? followerMatch[1] : null;
 
             items.push({ handle, link: href, followers });
           }
         }
       });
-
-      if (items.length > 0) {
-        saveHandles(items);
-      }
 
       res.json({
         items,
@@ -87,25 +79,6 @@ async function startServer() {
       });
     } catch (error: any) {
       console.error("Search error:", error);
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  // Stored handles endpoint
-  app.get("/api/handles", (_req, res) => {
-    try {
-      res.json(getAllStoredHandles());
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  // Clear all handles
-  app.delete("/api/handles", (_req, res) => {
-    try {
-      clearAllHandles();
-      res.json({ ok: true });
-    } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
